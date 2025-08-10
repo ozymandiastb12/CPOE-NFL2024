@@ -1,0 +1,77 @@
+library(nflfastR)
+library(nflplotR)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(ggrepel)
+
+season <- 2024
+min_pass_attempts <- 200
+
+pbp <- load_pbp(season)
+
+pbp_passes <- pbp %>%
+  filter(
+    play_type == "pass",
+    pass_attempt == 1,
+    !is.na(passer_player_name),
+    !is.na(cp),
+    !is.na(shotgun)
+  ) %>%
+  mutate(cpoe_play = as.numeric(complete_pass) - cp)
+
+qb_by_formation <- pbp_passes %>%
+  mutate(form = ifelse(shotgun == 1, "shotgun", "under_center")) %>%
+  group_by(passer_player_name, posteam, form) %>%
+  summarise(
+    attempts = n(),
+    cpoe = mean(cpoe_play, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+qb_wide <- qb_by_formation %>%
+  pivot_wider(
+    names_from = form,
+    values_from = c("attempts", "cpoe"),
+    names_glue = "{.value}_{form}",
+    values_fill = list(attempts = 0, cpoe = 0)
+  ) %>%
+  mutate(
+    total_attempts = attempts_shotgun + attempts_under_center,
+    cpoe_shotgun_pct = 100 * cpoe_shotgun,
+    cpoe_under_center_pct = 100 * cpoe_under_center
+  ) %>%
+  filter(total_attempts >= min_pass_attempts)
+
+ggplot(qb_wide, aes(x = cpoe_under_center_pct, y = cpoe_shotgun_pct)) +
+  geom_hline(yintercept = 0, linetype = "dashed", alpha = 0.5) +
+  geom_vline(xintercept = 0, linetype = "dashed", alpha = 0.5) +
+  geom_abline(intercept = 0, slope = 1, color = "gray40", linetype = "dotted", size = 0.6) +
+  geom_smooth(method = "lm", se = TRUE, color = "steelblue", alpha = 0.25) +
+  geom_nfl_logos(aes(team_abbr = posteam), width = 0.03) +
+  geom_text_repel(
+    aes(label = passer_player_name),
+    size = 3.1,
+    point.padding = 0.4,
+    box.padding = 0.35,
+    segment.color = "gray60",
+    segment.size = 0.3,
+    arrow = arrow(length = unit(0.015, "npc"), type = "closed"),
+    max.overlaps = Inf,
+    nudge_x = 1,
+    nudge_y = 1,
+    segment.curvature = 0.2,
+    segment.ncp = 10,
+    segment.angle = 20,
+    force = 2,
+    max.time = 1
+  ) +
+  labs(
+    title = paste0("QB Completion Percentage Over Expected: Shotgun vs Under Center — ", season),
+    subtitle = paste0("Each logo = QB (min ", min_pass_attempts, " pass attempts). CPOE in percentage points"),
+    x = "CPOE Under Center (percentage points)",
+    y = "CPOE Shotgun (percentage points)",
+    caption = "Logos: nflplotR | Labels: ggrepel | Data: nflfastR | By: @cpatfbanalytics"
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(legend.position = "none")
